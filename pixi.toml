@@ -30,12 +30,17 @@ httpx = ">=0.28.1,<1"
 slowapi = ">=0.1.10,<1"
 limits = ">=5.8.0,<6"
 prometheus-client = ">=0.26.0,<1"
-# Pin urllib3>=2.7.0 to remediate CVE-2026-44431 and CVE-2026-44432 (transitive
-# via cachecontrol/requests on linux-64 — osx variants already resolve to 2.7.0).
-urllib3 = ">=2.7.0,<3"
-# Pin msgpack>=1.2.1 to remediate GHSA-6v7p-g79w-8964 (transitive via cachecontrol,
-# same chain as urllib3 above). Flagged by security/dependency-scan.
-msgpack = ">=1.2.1,<2"
+# Pin urllib3>=2.8.0 to remediate PYSEC-2026-4175/4176/4177 (and the earlier
+# CVE-2026-44431 / CVE-2026-44432) — transitive via cachecontrol/requests.
+urllib3 = ">=2.8.0,<3"
+# Pin msgpack>=1.2.3 to remediate CVE-2026-114613 and GHSA-6v7p-g79w-8964
+# (transitive via cachecontrol, same chain as urllib3 above).
+msgpack = ">=1.2.3,<2"
+# Pinned to remediate PYSEC-2026-4320 (transitive via httpx/requests).
+certifi = ">=2026.10.18,<2028"
+# Pinned to remediate PYSEC-2026-4024 / PYSEC-2026-4025 (transitive via
+# starlette/httpx).
+anyio = ">=4.14.2,<5"
 
 [feature.dev.pypi-dependencies]
 pytest = ">=9.1.1,<10"
@@ -47,6 +52,12 @@ pip-audit = ">=2.7,<3"
 pip = ">=26.2,<27"
 pre-commit = ">=3.0,<5"
 pyyaml = ">=6.0,<7"
+# Pinned to remediate PYSEC-2026-4011..4014, PYSEC-2026-4372..4387 and
+# CVE-2026-113714 / CVE-2026-113717 (transitive via pre-commit).
+virtualenv = ">=21.14.10,<22"
+# Pinned to remediate CVE-2026-112907..112940 and CVE-2026-144333..144405
+# (transitive via virtualenv).
+filelock = ">=4.3.0,<5"
 
 [feature.lock.dependencies]
 # Python 3.13 to match the Dockerfile base image (python:3.13-slim).
