@@ -135,7 +135,10 @@ jobs:
       matrix:
         os:
           - ubuntu-24.04
-          - macos-14  # arm64 — validates osx-arm64 entries in pixi.lock (issue #501)
+          # macos-14 (arm64) was retired by GitHub on 2026-11-02 — jobs with
+          # that label sit queued and are then cancelled with no runner ever
+          # assigned (zero steps). macos-15 is the current arm64 label.
+          - macos-15  # arm64 — validates osx-arm64 entries in pixi.lock (issue #501)
           # macos-13 runners were retired by GitHub (jobs queue forever and
           # strand the workflow run); macos-15-intel is the remaining x86_64
           # hosted label and keeps the osx-64 lock validation (issue #501).
@@ -170,7 +173,7 @@ jobs:
   # Preserves the historical required-check name `pixi-check` so existing
   # branch-protection rules continue to gate merges. Succeeds iff every leg
   # of pixi-check-matrix succeeded. Repo admins can later add the per-OS
-  # leg names (pixi-check-matrix (macos-14), pixi-check-matrix (macos-15-intel))
+  # leg names (pixi-check-matrix (macos-15), pixi-check-matrix (macos-15-intel))
   # as additional required checks at their pace; this aggregator works in
   # the meantime so no protection window opens at merge time.
 
@@ -322,7 +325,10 @@ jobs:
 
   macos-tests:
     name: macos-tests
-    runs-on: macos-latest  # arm64 only; osx-64 (macos-13) is declared in pixi.lock but not exercised in CI
+    # Pinned to the arm64 label explicitly: the floating `macos-latest` alias
+    # still resolves to the retired macos-14 image for this org, so jobs queue
+    # and are cancelled with no runner assigned.
+    runs-on: macos-15  # arm64 only; osx-64 is covered by pixi-check-matrix
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
