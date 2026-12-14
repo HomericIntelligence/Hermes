@@ -63,7 +63,7 @@ dev = [
     "mypy>=1.10,<2",
     "pip-audit>=2.10.1,<3",
     "pip>=26.2,<27",
-    "pre-commit>=3.0,<5",
+    "pre-commit>=4.7.0,<5",
     # Pinned to remediate PYSEC-2026-4011..4014, PYSEC-2026-4372..4387 and
     # CVE-2026-113714 / CVE-2026-113717 (transitive via pre-commit).
     "virtualenv>=21.14.10,<22",
