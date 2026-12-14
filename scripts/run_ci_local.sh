@@ -117,8 +117,19 @@ run_in_container() {
     elif [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock" ]; then
         socket_mount="-v ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock:/var/run/docker.sock:Z"
     fi
+    # Submodule checkouts store `.git` as a *file* holding a relative gitdir
+    # ("gitdir: ../../.git/modules/<name>"). Mounting only the work tree at
+    # /workspace leaves that path dangling outside the mount, so every git
+    # invocation inside the container dies with "fatal: not a git repository"
+    # (exit 128) — which breaks steps that enumerate tracked files.
+    local git_flags=""
+    if [ -f "${PROJECT_ROOT}/.git" ]; then
+        local real_gitdir
+        real_gitdir="$(cd "${PROJECT_ROOT}" && cd "$(git rev-parse --git-dir)" && pwd)"
+        git_flags="-v ${real_gitdir}:/gitdir:Z -e GIT_DIR=/gitdir -e GIT_WORK_TREE=/workspace"
+    fi
     # shellcheck disable=SC2086
-    "${CONTAINER_ENGINE}" run --rm --userns=keep-id:uid=1000,gid=1000 $caches $socket_mount \
+    "${CONTAINER_ENGINE}" run --rm --userns=keep-id:uid=1000,gid=1000 $caches $git_flags $socket_mount \
         -v "${PROJECT_ROOT}:/workspace:Z" -w /workspace \
         "${IMAGE}" bash -lc "${stale_guard:+${stale_guard}; }$cmd"
 }
@@ -175,8 +186,10 @@ run_integration-tests() {
 }
 
 run_schema-validation() {
-    # Schema validation
-    run_in_container "pixi install --locked --quiet && (pixi run validate 2>/dev/null || true)"
+    # Validate every GitHub Actions workflow against check-jsonschema's bundled
+    # schema.  Pin the validator and use its bundled schema so validation does
+    # not depend on a mutable remote schema URL.
+    run_in_container "set -o pipefail; python -m pip install --disable-pip-version-check --quiet --user check-jsonschema==0.38.0 && export PATH=\"\${HOME}/.local/bin:\${PATH}\" && find .github/workflows -type f \\( -name '*.yml' -o -name '*.yaml' \\) -print0 | xargs -0 check-jsonschema --builtin-schema vendor.github-workflows"
 }
 
 run_security-secrets-scan() {
@@ -190,8 +203,16 @@ run_security-dependency-scan() {
 }
 
 run_deps-version-sync() {
-    # Dependency version sync check
-    run_in_container "pixi install --locked"
+    # Dependency version sync checks:
+    #   - pixi install --locked  -> pixi.toml vs pixi.lock consistency
+    #   - check_dep_sync.py      -> pyproject.toml [project.dependencies] vs
+    #                               pixi.toml [pypi-dependencies] parity (#511)
+    run_in_container "pixi install --locked --quiet && pixi run python scripts/check_dep_sync.py"
+}
+
+run_dep-check() {
+    # pyproject/pixi dependency parity + upper-bound guardrail (#556)
+    run_in_container "pixi run python scripts/check_dep_sync.py"
 }
 
 run_forbid-suppressions() {
@@ -206,7 +227,7 @@ run_justfile-check() {
 
 run_symlink-check() {
     # Symlink integrity
-    run_in_container "git ls-files -s | grep '^120000' > /dev/null 2>&1 || echo 'no symlinks'"
+    run_in_container "bash scripts/check-symlinks.sh"
 }
 
 # ============================================================================
@@ -226,6 +247,7 @@ case "${SUBSET}" in
     security-secrets-scan) run_security-secrets-scan ;;
     security-dependency-scan) run_security-dependency-scan ;;
     deps-version-sync) run_deps-version-sync ;;
+    dep-check) run_dep-check ;;
     forbid-suppressions) run_forbid-suppressions ;;
     justfile-check) run_justfile-check ;;
     symlink-check) run_symlink-check ;;

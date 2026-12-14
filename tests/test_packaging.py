@@ -33,8 +33,10 @@ def test_project_dependencies_section_exists(pyproject: dict) -> None:
 
 def test_project_dependencies_count(pyproject: dict) -> None:
     deps = pyproject["project"]["dependencies"]
-    assert len(deps) == 12, (
-        f"Expected 12 runtime dependencies, found {len(deps)}: {deps}"
+    # 14 = the original 12 plus certifi and anyio, pinned for PYSEC-2026-4320
+    # and PYSEC-2026-4024/4025 alongside the existing urllib3/msgpack pins.
+    assert len(deps) == 14, (
+        f"Expected 14 runtime dependencies, found {len(deps)}: {deps}"
     )
 
 
