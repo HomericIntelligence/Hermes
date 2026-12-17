@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "repository": "HomericIntelligence/Hermes",
+  "description": "Hermes webhook bridge Python package and linux/amd64 container image",
+  "version": {
+    "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "sources": [
+      {
+        "type": "toml",
+        "path": "pyproject.toml",
+        "key": "project.version"
+      },
+      {
+        "type": "toml",
+        "path": "pixi.toml",
+        "key": "workspace.version"
+      }
+    ]
+  },
+  "notes": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "name": "python-package",
+      "profile": "python",
+      "runner": "ubuntu-24.04",
+      "timeout_minutes": 20,
+      "python_version": "3.13",
+      "tools": [
+        "uv"
+      ],
+      "build": "uv build --out-dir dist",
+      "smoke": "set -euo pipefail; python3 -m venv /tmp/hermes-release-smoke; /tmp/hermes-release-smoke/bin/pip install --quiet dist/*.whl; /tmp/hermes-release-smoke/bin/python -c \"import hermes; import hermes.server; print('import OK:', hermes.__version__)\"; /tmp/hermes-release-smoke/bin/python -m hermes --help >/dev/null",
+      "artifacts": [
+        "dist/*.whl",
+        "dist/*.tar.gz"
+      ],
+      "sbom": true,
+      "sbom_path": "src",
+      "publish": [
+        "github"
+      ]
+    }
+  ]
+}
