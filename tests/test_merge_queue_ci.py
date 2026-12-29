@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -46,6 +50,41 @@ _BOOL_TAG = "tag:yaml.org,2002:bool"
 _EXPECTED_CONCURRENCY_GROUP = (
     "${{ github.workflow }}-${{ github.event_name }}-"
     "${{ github.event.pull_request.number || github.sha }}"
+)
+_GATE_JOB_ID = "required-checks-gate"
+_INFORMATIONAL_JOB_IDS: frozenset[str] = frozenset()
+_FORBIDDEN_AGGREGATE_FRAGMENTS = (
+    "actions/checkout",
+    "checkout",
+    "actions/cache",
+    "cache",
+    "artifact",
+    "ensurepip",
+    "install",
+    "pip install",
+    "pip3",
+    "python -m pip",
+    "uv ",
+    "poetry",
+    "npm ",
+    "yarn ",
+    "pnpm",
+    "apt-get",
+    "curl",
+    "wget",
+    "requests",
+    "urllib",
+    "http://",
+    "https://",
+    "socket",
+    "secrets.",
+    "scripts/",
+    ".github/",
+    "run_ci_local",
+    "$github_workspace",
+    "github.workspace",
+    "git ",
+    "ssh ",
 )
 
 
@@ -242,3 +281,224 @@ def test_smoke_oracle_rejects_an_alternate_extension_carrier(
 
     with pytest.raises(AssertionError, match="merge-queue-smoke"):
         test_smoke_only_merge_queue_carrier_is_absent()
+
+
+def _gate_job(workflow: dict[str, Any]) -> dict[str, Any]:
+    jobs = workflow.get("jobs", {})
+    assert isinstance(jobs, dict)
+    gate = jobs.get(_GATE_JOB_ID)
+    assert isinstance(gate, dict), "required workflow must define required-checks-gate"
+    return gate
+
+
+def _green_gate_results(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    needs = _gate_job(workflow).get("needs")
+    assert isinstance(needs, list)
+    return {job_id: {"result": "success", "outputs": {}} for job_id in needs}
+
+
+def _run_required_gate(
+    workflow: dict[str, Any],
+    results: object,
+    *,
+    serialized_results: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    steps = _gate_job(workflow).get("steps")
+    assert isinstance(steps, list) and len(steps) == 1
+    step = steps[0]
+    assert isinstance(step, dict)
+    step_env = step.get("env", {})
+    assert isinstance(step_env, dict)
+    env = os.environ.copy()
+    for name, value in step_env.items():
+        if "${{" not in str(value):
+            env[name] = str(value)
+    env["NEEDS_JSON"] = json.dumps(results) if serialized_results is None else serialized_results
+    return subprocess.run(
+        ["bash", "-c", str(step["run"])],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_required_checks_gate_is_single_fail_closed_aggregate() -> None:
+    """One read-only aggregate must fan in every gating job and no informational job."""
+    document = _load_workflow("_required.yml")
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict)
+
+    gate_ids = [job_id for job_id in jobs if job_id == _GATE_JOB_ID]
+    gate_names = [
+        job_id
+        for job_id, job in jobs.items()
+        if isinstance(job, dict) and job.get("name") == _GATE_JOB_ID
+    ]
+    assert gate_ids == [_GATE_JOB_ID]
+    assert gate_names == [_GATE_JOB_ID]
+
+    gate = jobs[_GATE_JOB_ID]
+    assert isinstance(gate, dict)
+    assert gate["if"] == "${{ always() }}"
+    assert gate["permissions"] == {"contents": "read"}
+    timeout = gate.get("timeout-minutes")
+    assert isinstance(timeout, int) and not isinstance(timeout, bool)
+    assert 1 <= timeout <= 5
+    assert set(gate) == {
+        "name",
+        "if",
+        "needs",
+        "permissions",
+        "runs-on",
+        "timeout-minutes",
+        "steps",
+    }
+    runs_on = gate["runs-on"]
+    assert isinstance(runs_on, str) and runs_on and "${{" not in runs_on
+
+    needs = gate["needs"]
+    assert isinstance(needs, list) and all(isinstance(job_id, str) for job_id in needs)
+    assert len(needs) == len(set(needs))
+    expected_needs = set(jobs) - {_GATE_JOB_ID} - _INFORMATIONAL_JOB_IDS
+    assert set(needs) == expected_needs
+    assert not (set(needs) & _INFORMATIONAL_JOB_IDS)
+
+    steps = gate["steps"]
+    assert isinstance(steps, list) and len(steps) == 1
+    step = steps[0]
+    assert isinstance(step, dict)
+    assert set(step) == {"name", "env", "run"}
+    assert isinstance(step["name"], str) and step["name"]
+
+    step_env = step["env"]
+    assert isinstance(step_env, dict)
+    assert set(step_env) == {"NEEDS_JSON", "EXPECTED_JOBS"}
+    assert step_env["NEEDS_JSON"] == "${{ toJson(needs) }}"
+    assert json.loads(step_env["EXPECTED_JOBS"]) == needs
+
+    run = step["run"]
+    assert isinstance(run, str) and run
+    assert 'json.loads(os.environ["NEEDS_JSON"])' in run
+    assert '"success"' in run
+    assert "${{" not in run
+    normalized_run = run.lower()
+    for fragment in _FORBIDDEN_AGGREGATE_FRAGMENTS:
+        assert fragment not in normalized_run, (
+            f"required-checks-gate run step must not include {fragment!r}"
+        )
+
+
+def test_required_gate_accepts_all_success_as_only_green_result() -> None:
+    """A complete all-success census is the only green aggregate verdict."""
+    workflow = _load_workflow("_required.yml")
+    verdict = _run_required_gate(workflow, _green_gate_results(workflow))
+    assert verdict.returncode == 0, verdict.stdout + verdict.stderr
+    assert "All" in verdict.stdout
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "failure",
+        "cancelled",
+        "skipped",
+        "timed_out",
+        "neutral",
+        "unknown",
+        "SUCCESS",
+        "success ",
+        "",
+        None,
+    ],
+    ids=[
+        "failed",
+        "cancelled",
+        "skipped",
+        "timed-out",
+        "neutral",
+        "unknown",
+        "uppercase",
+        "trailing-space",
+        "empty",
+        "null",
+    ],
+)
+def test_required_gate_result_table_rejects_every_non_success(
+    result: str | None,
+) -> None:
+    """Every needed result other than the exact string success must fail."""
+    workflow = _load_workflow("_required.yml")
+    needs = _green_gate_results(workflow)
+    needs["lint"]["result"] = result
+    verdict = _run_required_gate(workflow, needs)
+    output = verdict.stdout + verdict.stderr
+    assert verdict.returncode != 0, output
+    assert "lint" in output
+
+
+def test_required_gate_rejects_missing_dependency_record() -> None:
+    """A needed job absent from toJson(needs) must fail the census check."""
+    workflow = _load_workflow("_required.yml")
+    needs = _green_gate_results(workflow)
+    del needs["lint"]
+    verdict = _run_required_gate(workflow, needs)
+    output = verdict.stdout + verdict.stderr
+    assert verdict.returncode != 0, output
+    assert "lint" in output
+    assert "missing" in output
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{}, {"result": None}, {"result": 1}],
+    ids=["missing-result", "null-result", "non-string-result"],
+)
+def test_required_gate_rejects_missing_or_invalid_result_field(
+    detail: dict[str, Any],
+) -> None:
+    """A malformed result record cannot become an implicit success."""
+    workflow = _load_workflow("_required.yml")
+    needs = _green_gate_results(workflow)
+    needs["lint"] = detail
+    verdict = _run_required_gate(workflow, needs)
+    output = verdict.stdout + verdict.stderr
+    assert verdict.returncode != 0, output
+    assert "lint" in output
+    assert "missing-or-invalid" in output
+
+
+def test_required_gate_rejects_unexpected_dependency_record() -> None:
+    """An unexpected dependency cannot expand the aggregate required-job census."""
+    workflow = _load_workflow("_required.yml")
+    needs = _green_gate_results(workflow)
+    needs["unexpected-job"] = {"result": "success", "outputs": {}}
+    verdict = _run_required_gate(workflow, needs)
+    output = verdict.stdout + verdict.stderr
+    assert verdict.returncode != 0, output
+    assert "unexpected-job" in output
+
+
+@pytest.mark.parametrize(
+    ("serialized_results", "expected_message"),
+    [
+        ("{not-json", "invalid gate input"),
+        ("[]", "needs must be an object"),
+        ("null", "needs must be an object"),
+    ],
+    ids=["malformed-json", "list-payload", "null-payload"],
+)
+def test_required_gate_rejects_malformed_needs_payload(
+    serialized_results: str, expected_message: str
+) -> None:
+    """Malformed toJson(needs) input must fail closed."""
+    workflow = _load_workflow("_required.yml")
+    verdict = _run_required_gate(
+        workflow,
+        {},
+        serialized_results=serialized_results,
+    )
+    output = verdict.stdout + verdict.stderr
+    assert verdict.returncode != 0, output
+    assert expected_message in output
